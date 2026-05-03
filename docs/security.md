@@ -1,66 +1,101 @@
 # Security Model & Cryptography
 
-> Source: [`src/Identity.h`](https://github.com/meshcore-dev/meshcore/blob/main/src/Identity.h), [`src/MeshCore.h`](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h), [docs.meshcore.io/kiss_modem_protocol/](https://docs.meshcore.io/kiss_modem_protocol/)
+> Source: [`src/Identity.h`](https://github.com/meshcore-dev/meshcore/blob/main/src/Identity.h), [`src/MeshCore.h`](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h), [`platformio.ini`](https://github.com/meshcore-dev/meshcore/blob/main/platformio.ini), [docs.meshcore.io/kiss_modem_protocol/](https://docs.meshcore.io/kiss_modem_protocol/)
 
 ## Overview
 
-MeshCore uses modern asymmetric cryptography to provide authentication and end-to-end encryption for direct messages, while group/channel messages use shared symmetric keys.
+MeshCore uses modern asymmetric cryptography to provide authentication and end-to-end encryption for direct messages, while group/channel messages use pre-shared symmetric keys.
 
 ---
 
 ## Cryptographic Algorithms
 
-| Function | Algorithm | Key Size |
-|----------|-----------|----------|
-| Node identity | Ed25519 | 32-byte public key, 64-byte private key |
-| Digital signatures | Ed25519 | 64-byte signature |
-| Key exchange | X25519 (ECDH) | 32-byte shared secret |
-| Message encryption | AES-128 | 16-byte (128-bit) key |
-| Message authentication | HMAC-SHA256 | 2-byte MAC in packet |
-| Hashing | SHA-256 | 32-byte digest |
-| Channel key derivation | SHA-256 (first 16 bytes) | 16-byte channel key |
-
-> **Note:** Ed25519 keys are "transposed" to X25519 format for the ECDH key exchange. This is a known technique (see [RFC 7748](https://tools.ietf.org/html/rfc7748)) that allows reusing Ed25519 key material for Diffie-Hellman operations.
+| Function | Algorithm | Key Size | Source |
+|----------|-----------|----------|--------|
+| Node identity | Ed25519 | 32-byte pub + 64-byte prv | [src/MeshCore.h:7–8](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h#L7) |
+| Digital signatures | Ed25519 | 64-byte signature | [src/MeshCore.h:10](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h#L10) |
+| Key exchange | X25519 (ECDH) | 32-byte shared secret | [src/Identity.h:71](https://github.com/meshcore-dev/meshcore/blob/main/src/Identity.h#L71) |
+| Message encryption | AES-128 | 16-byte key | [src/MeshCore.h:12](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h#L12) |
+| Message authentication | HMAC-SHA256 (truncated) | 2 bytes in packet | [src/MeshCore.h:16](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h#L16) |
+| Channel key derivation | SHA-256 (first 16 bytes) | 16-byte channel key | [docs.meshcore.io](https://docs.meshcore.io/companion_protocol/) |
 
 ---
 
 ## Key Constants
 
-> Source: [`src/MeshCore.h`](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h)
+> Source: [`src/MeshCore.h:6–17`](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h#L6)
 
 ```cpp
-PUB_KEY_SIZE     = 32   // Ed25519 public key bytes
-PRV_KEY_SIZE     = 64   // Ed25519 private key bytes (contains both keys)
-SEED_SIZE        = 32   // Key generation seed
-SIGNATURE_SIZE   = 64   // Ed25519 signature bytes
-CIPHER_KEY_SIZE  = 16   // AES-128 key bytes
-CIPHER_BLOCK_SIZE= 16   // AES block size bytes
-CIPHER_MAC_SIZE  = 2    // Packet HMAC truncated to 2 bytes
+#define PUB_KEY_SIZE      32  // src/MeshCore.h:7  — Ed25519 public key bytes
+#define PRV_KEY_SIZE      64  // src/MeshCore.h:8  — Ed25519 private key bytes
+#define SEED_SIZE         32  // src/MeshCore.h:9  — Key generation seed
+#define SIGNATURE_SIZE    64  // src/MeshCore.h:10 — Ed25519 signature bytes
+#define CIPHER_KEY_SIZE   16  // src/MeshCore.h:12 — AES-128 key bytes
+#define CIPHER_BLOCK_SIZE 16  // src/MeshCore.h:13 — AES block size bytes
+// V1:
+#define CIPHER_MAC_SIZE    2  // src/MeshCore.h:16 — Packet HMAC truncated to 2 bytes
+#define PATH_HASH_SIZE     1  // src/MeshCore.h:17 — Default path hash size (V1)
 ```
 
 ---
 
 ## Node Identity
 
-Each MeshCore node has a unique **Ed25519 key pair** stored in flash:
+Each MeshCore node has a unique **Ed25519 key pair** stored in flash.
 
-- **Public key (32 bytes):** Broadcast in advertisements; used by other nodes for identity verification and key exchange
-- **Private key (64 bytes):** Never transmitted; used for signing and deriving shared secrets
+### `Identity` class ([src/Identity.h:11](https://github.com/meshcore-dev/meshcore/blob/main/src/Identity.h#L11))
 
-The `LocalIdentity` class (in `src/Identity.h`) represents the local device's key pair:
+> *"An identity in the mesh, with given Ed25519 public key, ie. a party whose signatures can be VERIFIED."*
 
 ```cpp
-// Sign data with the device's private key
-void sign(const uint8_t* msg, size_t len, uint8_t* sig_out);
+// src/Identity.h:11–49
+class Identity {
+public:
+  uint8_t pub_key[PUB_KEY_SIZE];  // :13 — 32 bytes, Ed25519 public key
 
-// Derive a shared secret with a peer using ECDH
-void calcSharedSecret(const Identity& peer, uint8_t* secret_out);
+  // Ed25519 signature verification:
+  bool verify(const uint8_t* sig, const uint8_t* message, int msg_len) const; // :41
+};
 ```
 
-The private key can be set manually via serial CLI (admin access only):
+### `LocalIdentity` class ([src/Identity.h:54](https://github.com/meshcore-dev/meshcore/blob/main/src/Identity.h#L54))
+
+> *"An Identity generated on THIS device, ie. with public/private Ed25519 key pair being on this device."*
+
+```cpp
+// src/Identity.h:54–95
+class LocalIdentity : public Identity {
+  uint8_t prv_key[PRV_KEY_SIZE];  // :55 — 64 bytes, never transmitted
+
+  // Ed25519 digital signature:
+  void sign(uint8_t* sig, const uint8_t* message, int msg_len) const; // :67
+
+  // ECDH key exchange (comment: "with Ed25519 public key transposed to Ex25519"):
+  void calcSharedSecret(uint8_t* secret, const Identity& other) const;         // :74
+  void calcSharedSecret(uint8_t* secret, const uint8_t* other_pub_key) const;  // :81
+
+  // Validate that a private key can be used for ECDH:
+  static bool validatePrivateKey(const uint8_t prv[64]);  // :88
+};
 ```
-get/set prv.key    # 64 hex characters, serial only
+
+The node's own identity is stored as `Mesh::self_id` ([`src/Mesh.h:179`](https://github.com/meshcore-dev/meshcore/blob/main/src/Mesh.h#L179)):
+```cpp
+LocalIdentity self_id;  // src/Mesh.h:179
+```
+
+### Key Management via CLI
+
+```
+get/set prv.key    # Set private key (64 hex chars) — serial-only access
 get public.key     # Display current public key
+```
+
+Private key import/export must be explicitly compiled in ([`platformio.ini:32–33`](https://github.com/meshcore-dev/meshcore/blob/main/platformio.ini#L32)):
+
+```ini
+-D ENABLE_PRIVATE_KEY_IMPORT=1   ; platformio.ini:32 — NOTE: comment out for more secure firmware
+-D ENABLE_PRIVATE_KEY_EXPORT=1   ; platformio.ini:33
 ```
 
 ---
@@ -69,12 +104,14 @@ get public.key     # Display current public key
 
 Direct messages between two nodes use **ECDH + AES-128**:
 
-1. Both nodes exchange public keys via advertisements (`ADVERT` packets)
-2. Each node independently derives the same shared secret using X25519 ECDH
+1. Both nodes exchange public keys via `PAYLOAD_TYPE_ADVERT` (0x04) packets
+2. Each node independently derives the same shared secret using X25519 ECDH via `calcSharedSecret()` ([`src/Identity.h:74`](https://github.com/meshcore-dev/meshcore/blob/main/src/Identity.h#L74))
 3. The shared secret is used as the AES-128 encryption key
-4. Each message is encrypted and authenticated with a 2-byte HMAC-SHA256 truncated MAC
+4. Each message is encrypted and authenticated with a 2-byte truncated HMAC-SHA256 (`CIPHER_MAC_SIZE = 2`, [`src/MeshCore.h:16`](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h#L16))
 
-This provides **forward secrecy** at the session level and **end-to-end encryption** — intermediate repeater nodes cannot read message contents.
+The ECDH key exchange comment in the source code explicitly states: *"the ECDH key exchange, with Ed25519 public key transposed to Ex25519"* ([`src/Identity.h:70–71`](https://github.com/meshcore-dev/meshcore/blob/main/src/Identity.h#L70)).
+
+This provides **end-to-end encryption** — intermediate repeater nodes cannot read message contents.
 
 ---
 
@@ -84,29 +121,88 @@ Group channels use **pre-shared symmetric keys**:
 
 | Channel Type | Key Source |
 |-------------|-----------|
-| Public | Fixed 16-byte key (same for all public channels) |
+| Public | Fixed 16-byte key shared by all MeshCore nodes |
 | Hashtag `#name` | First 16 bytes of `SHA256(channel_name)` |
 | Private | Randomly generated 16-byte secret, shared out-of-band |
 
-Private channel secrets are shared via QR codes or manual entry:
+The `GroupChannel` struct stores the channel identifier and secret ([`src/Mesh.h:7–11`](https://github.com/meshcore-dev/meshcore/blob/main/src/Mesh.h#L7)):
+
+```cpp
+class GroupChannel {
+public:
+  uint8_t hash[PATH_HASH_SIZE];  // src/Mesh.h:9 — routing identifier
+  uint8_t secret[PUB_KEY_SIZE];  // src/Mesh.h:10 — 32-byte key material
+};
+```
+
+Group messages use `PAYLOAD_TYPE_GRP_TXT` (0x05) or `PAYLOAD_TYPE_GRP_DATA` (0x06) ([`src/Packet.h:24–25`](https://github.com/meshcore-dev/meshcore/blob/main/src/Packet.h#L24)).
+
+Private channel secrets are shared via QR codes:
 ```
 meshcore://channel/add?name=MyChannel&secret=8b3387e9c5cdea6ac9e5edbaa115cd72
 ```
-
-Group messages use the `GRP_TXT` (0x05) or `GRP_DATA` (0x06) packet types with the channel hash embedded in the payload. The channel hash acts as a routing identifier — only nodes with the matching key can decrypt the content.
 
 ---
 
 ## Node Advertisements
 
-Advertisements (`ADVERT` — payload type 0x04) contain:
+Advertisements use `PAYLOAD_TYPE_ADVERT` (0x04) ([`src/Packet.h:23`](https://github.com/meshcore-dev/meshcore/blob/main/src/Packet.h#L23)). They contain:
 
-- **Public key** (32 bytes) — node's Ed25519 identity
+- **Public key** (32 bytes, `PUB_KEY_SIZE`) — node's Ed25519 identity
 - **Unix timestamp** (4 bytes)
-- **Ed25519 signature** (64 bytes) — proves key ownership
-- **Optional data:** GPS coordinates, feature flags, node name
+- **Ed25519 signature** (64 bytes, `SIGNATURE_SIZE`) — proves key ownership
+- **Optional data** (up to `MAX_ADVERT_DATA_SIZE = 32` bytes, [`src/MeshCore.h:11`](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h#L11)): GPS, feature flags, name
 
-Other nodes verify the signature before trusting the advertisement data. Advertisements are broadcast periodically (configurable: `set flood.advert.interval` and `set advert.interval`) and also on demand (`advert` command).
+Other nodes call `Identity::verify()` ([`src/Identity.h:41`](https://github.com/meshcore-dev/meshcore/blob/main/src/Identity.h#L41)) to verify the signature.
+
+The `onAdvertRecv()` callback ([`src/Mesh.h:121`](https://github.com/meshcore-dev/meshcore/blob/main/src/Mesh.h#L121)) delivers verified advertisements to the application:
+
+```cpp
+virtual void onAdvertRecv(Packet* packet, const Identity& id, uint32_t timestamp,
+  const uint8_t* app_data, size_t app_data_len) { }  // src/Mesh.h:121
+```
+
+---
+
+## Anonymous Requests
+
+`PAYLOAD_TYPE_ANON_REQ` (0x07) — comment: *"generic request (prefixed with dest_hash, ephemeral pub_key, MAC)"* ([`src/Packet.h:26`](https://github.com/meshcore-dev/meshcore/blob/main/src/Packet.h#L26)).
+
+Delivered to the application via ([`src/Mesh.h:129`](https://github.com/meshcore-dev/meshcore/blob/main/src/Mesh.h#L129)):
+```cpp
+virtual void onAnonDataRecv(Packet* packet, const uint8_t* secret,
+  const Identity& sender, uint8_t* data, size_t len) { }  // src/Mesh.h:129
+```
+
+Creation via ([`src/Mesh.h:186`](https://github.com/meshcore-dev/meshcore/blob/main/src/Mesh.h#L186)):
+```cpp
+Packet* createAnonDatagram(uint8_t type, const LocalIdentity& sender,
+  const Identity& dest, const uint8_t* secret,
+  const uint8_t* data, size_t data_len);  // src/Mesh.h:186
+```
+
+---
+
+## Path Privacy
+
+Path tracking uses truncated node hashes rather than full public keys:
+
+- Default (`PATH_HASH_SIZE = 1`, [`src/MeshCore.h:17`](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h#L17)): 1 byte per hop
+- Optional: 2- or 3-byte hashes via `set path.hash.mode 1|2`
+
+Path hash encoding ([`src/Packet.h:79`](https://github.com/meshcore-dev/meshcore/blob/main/src/Packet.h#L79)):
+```cpp
+uint8_t getPathHashSize() const { return (path_len >> 6) + 1; }  // :79
+// bits 6–7 of path_len: 0→1byte, 1→2bytes, 2→3bytes
+```
+
+The node hash is simply the public key prefix ([`src/Identity.h:19–22`](https://github.com/meshcore-dev/meshcore/blob/main/src/Identity.h#L19)):
+```cpp
+int copyHashTo(uint8_t* dest) const {
+  memcpy(dest, pub_key, PATH_HASH_SIZE);  // :20 — hash is just prefix of pub_key
+  return PATH_HASH_SIZE;
+}
+```
 
 ---
 
@@ -127,7 +223,7 @@ get acl                        # View current ACL (serial only)
 get/set allow.read.only        # Allow read-only clients: on/off
 ```
 
-**Default credentials:**
+**Default credentials** (from [FAQ](https://docs.meshcore.io/faq/)):
 - Admin password: `password`
 - Guest password: `hello`
 
@@ -135,32 +231,9 @@ get/set allow.read.only        # Allow read-only clients: on/off
 
 ---
 
-## Anonymous Requests
-
-The `ANON_REQ` (0x07) packet type allows sending requests without revealing the sender's persistent identity. It uses an **ephemeral key pair** generated for each request:
-
-- Sender generates a one-time X25519 key pair
-- Includes the ephemeral public key in the packet
-- Recipient derives the shared secret and decrypts the payload
-- No link to the sender's persistent identity
-
----
-
-## Path Privacy
-
-Path tracking in MeshCore uses **truncated node hashes** rather than full public keys:
-
-- Default: 1-byte hash per hop (low overhead, lower uniqueness)
-- Optional: 2-byte or 3-byte hashes (better network analysis, more overhead)
-
-Configure via: `set path.hash.mode 0|1|2`
-
-This trades off path analysis capability against packet overhead and node privacy.
-
----
-
 ## Known Limitations
 
-- The 2-byte HMAC-MAC (`CIPHER_MAC_SIZE = 2`) provides limited collision resistance. It is designed for resource-constrained LoRa packets (max 255 bytes) and is not equivalent to a full cryptographic MAC.
-- Group channel security depends entirely on the secrecy of the shared key. There is no forward secrecy for group channels.
-- The public channel uses a fixed key known to all MeshCore nodes — it provides no confidentiality.
+- **2-byte MAC** (`CIPHER_MAC_SIZE = 2`, [`src/MeshCore.h:16`](https://github.com/meshcore-dev/meshcore/blob/main/src/MeshCore.h#L16)): The truncated HMAC provides limited collision resistance. This is a deliberate trade-off for LoRa's 255-byte MTU constraint.
+- **Group channel forward secrecy:** None. Security of group channels depends entirely on the secrecy of the shared key.
+- **Public channel:** Uses a fixed key known to all MeshCore nodes — provides no confidentiality.
+- **Private key flags:** `ENABLE_PRIVATE_KEY_IMPORT` and `ENABLE_PRIVATE_KEY_EXPORT` are enabled by default in `platformio.ini` with the note "comment out for more secure firmware" ([`platformio.ini:32`](https://github.com/meshcore-dev/meshcore/blob/main/platformio.ini#L32)).
